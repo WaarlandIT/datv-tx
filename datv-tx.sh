@@ -6,7 +6,7 @@
 # Chain: OBS Studio -> OBS Virtual Camera (/dev/videoN) -> ffmpeg -> udp://HOST:PORT
 #        -> SDRangel "DATV Modulator" channel -> ADALM-Pluto TX (e.g. 437 MHz, 70cm)
 #
-# Usage:  ./datv-tx.sh            (edit the Parameters block, then run)
+# Usage:  ./datv-tx.sh            (edit the Instellingen block, then run)
 #         ./datv-tx.sh --print    (only print the computed rates, do not start ffmpeg)
 #
 set -euo pipefail
@@ -19,9 +19,6 @@ Usage:
   ./datv-tx.sh            start the FFmpeg bridge
   ./datv-tx.sh --print    print the computed rates and exit (no ffmpeg)
   ./datv-tx.sh --help     this text
-
-All settings can be overridden from the environment, e.g.:
-  VIDEO_DEV=/dev/video10 AVAIL_BPS=440310 CALLSIGN=PA0XYZ ./datv-tx.sh
 USAGE
 }
 
@@ -32,72 +29,46 @@ case "${1:-}" in
     *)         echo "datv-tx.sh: unknown argument: $1 (try --help)" >&2; exit 2 ;;
 esac
 
-# Remember which parameters the caller supplied AND their raw values, BEFORE the
-# parameter block below defaults them with ${VAR:-default}. Without this an
-# explicit empty value (FPS= ./datv-tx.sh) would silently become the default.
-PROVIDED=()
-ORIG_VALS=()
-for v in VIDEO_DEV AUDIO_SRC AVAIL_BPS MUX_PERCENT PAYLOAD_PERCENT AUDIO_BPS \
-         AUDIO_RATE AUDIO_CHANNELS WIDTH HEIGHT FPS GOP_SECONDS SERVICE_ID \
-         NETWORK_ID TS_ID PMT_PID VIDEO_STREAM_ID AUDIO_STREAM_ID HOST PORT \
-         PKT_SIZE X264_PRESET THREAD_QUEUE_SIZE UDP_BUFSIZE CALLSIGN; do
-    if [[ -n "${!v+set}" ]]; then
-        PROVIDED+=("$v")
-        ORIG_VALS+=("${!v}")
-    fi
-done
+# ---------------------------------------------------------------- Instellingen
+# Verander hieronder alleen de waarden (tussen de aanhalingstekens).
+# Niets anders in dit bestand aanpassen.
 
-# ---------------------------------------------------------------- Parameters
-# -- Inputs -------------------------------------------------------------------
-VIDEO_DEV="${VIDEO_DEV:-/dev/video2}"          # v4l2loopback device of the OBS Virtual Camera
-AUDIO_SRC="${AUDIO_SRC:-OBS_MONITOR}"          # PulseAudio/PipeWire source: name, or "default"
-                                               #   list with: pactl list short sources
-                                               #   (e.g. "OBS_MONITOR", "alsa_input.usb-...", "default")
-VIDEO_INPUT_FORMAT="${VIDEO_INPUT_FORMAT:-}"   # optional, e.g. "yuyv422" or "nv12"; empty = let ffmpeg probe
-AUDIO_RATE="${AUDIO_RATE:-48000}"
-AUDIO_CHANNELS="${AUDIO_CHANNELS:-1}"          # mono
+CALLSIGN="PA0XYZ"              # je roepnaam, verschijnt in beeld bij de ontvanger
+VIDEO_DEV="/dev/video2"        # videobron (OBS Virtual Camera); controleer met v4l2-ctl --list-devices
+AUDIO_SRC="OBS_MONITOR"        # geluidsbron; lijst met: pactl list short sources
+AVAIL_BPS="329290"             # "Data rate" die SDRangel toont bij jouw symboolrate/FEC (bit/s)
+WIDTH="1280"                   # beeldbreedte (OBS op dezelfde verhouding zetten)
+HEIGHT="720"                   # beeldhoogte
+FPS="15"                       # beelden per seconde, gelijk aan OBS Virtual Camera
+AUDIO_BPS="32000"              # audiobitsnelheid (bit/s)
 
-# -- Rate budget (values from SDRangel: DATV Modulator "Data rate" field) -----
-AVAIL_BPS="${AVAIL_BPS:-329290}"               # "Data rate" SDRangel shows for your symbol rate/FEC/modulation
-                                               #   e.g. DVB-S2 QPSK 1/2 @ 333 kS/s -> ~329290 bit/s
-MUX_PERCENT="${MUX_PERCENT:-98}"               # muxrate = AVAIL_BPS * 98% (leave 2% headroom for clock slip)
-PAYLOAD_PERCENT="${PAYLOAD_PERCENT:-78}"       # video+audio = muxrate * 78% (rest is TS overhead + null packets)
-AUDIO_BPS="${AUDIO_BPS:-32000}"                # AAC audio bitrate (32k mono is plenty at this total budget)
+# --- vaste instellingen (niet aanpassen) --------------------------------------
+VIDEO_INPUT_FORMAT=""
+AUDIO_RATE="48000"
+AUDIO_CHANNELS="1"
+MUX_PERCENT="98"
+PAYLOAD_PERCENT="78"
+GOP_SECONDS="2"
+SERVICE_ID="1"
+NETWORK_ID="1"
+TS_ID="1"
+PMT_PID="4096"
+VIDEO_STREAM_ID="289"
+AUDIO_STREAM_ID="337"
+HOST="127.0.0.1"
+PORT="5004"
+PKT_SIZE="1316"
+X264_PRESET="veryfast"
+THREAD_QUEUE_SIZE="512"
+UDP_BUFSIZE="8388608"
 
-# -- Video --------------------------------------------------------------------
-WIDTH="${WIDTH:-1280}"                         # OBS base/output canvas should be set to the same aspect
-HEIGHT="${HEIGHT:-720}"
-FPS="${FPS:-15}"                               # MUST equal the OBS output (virtual camera) fps
-GOP_SECONDS="${GOP_SECONDS:-2}"                # keyframe interval in seconds (keyint = FPS * GOP_SECONDS)
+# ---------------------------------------------------------------- Controle
 
-# -- MPEG-TS / PSI --------------------------------------------------------------
-CALLSIGN="${CALLSIGN:-PA0XYZ}"                 # your amateur callsign (service name + provider)
-SERVICE_ID="${SERVICE_ID:-1}"
-NETWORK_ID="${NETWORK_ID:-1}"
-TS_ID="${TS_ID:-1}"
-PMT_PID="${PMT_PID:-4096}"
-VIDEO_STREAM_ID="${VIDEO_STREAM_ID:-289}"      # packed into the PMT (PID 0x100 + stream_id 0x21)
-AUDIO_STREAM_ID="${AUDIO_STREAM_ID:-337}"      # packed into the PMT (PID 0x100 + stream_id 0x51)
-
-# -- UDP output ----------------------------------------------------------------
-HOST="${HOST:-127.0.0.1}"                      # SDRangel DATV Modulator UDP bind address
-PORT="${PORT:-5004}"                           # SDRangel DATV Modulator UDP port
-PKT_SIZE="${PKT_SIZE:-1316}"                   # 7 * 188 (MPEG-TS packets per UDP datagram)
-
-# -- x264 ----------------------------------------------------------------------
-X264_PRESET="${X264_PRESET:-veryfast}"
-THREAD_QUEUE_SIZE="${THREAD_QUEUE_SIZE:-512}"  # input thread queue (raise if "Thread message queue blocking")
-UDP_BUFSIZE="${UDP_BUFSIZE:-8388608}"          # UDP socket send buffer in BYTES (8 MiB); plain integer only,
-                                               #   ffmpeg's ?buffer_size= does NOT understand 8M/8k suffixes
-
-# ---------------------------------------------------------------- Validation
 is_uint() { [[ "$1" =~ ^[0-9]+$ ]]; }
 die() { echo "datv-tx.sh: $*" >&2; exit 2; }
 
-# Any parameter that was supplied by the caller with an empty value is an error,
-# not a request for the default.
-for i in "${!PROVIDED[@]}"; do
-    [[ -n "${ORIG_VALS[$i]}" ]] || die "${PROVIDED[$i]} is set but empty - remove it or give it a value"
+for v in CALLSIGN VIDEO_DEV AUDIO_SRC; do
+    [[ -n "${!v}" ]] || die "$v is leeg - vul een waarde in"
 done
 
 for v in AVAIL_BPS MUX_PERCENT PAYLOAD_PERCENT AUDIO_BPS AUDIO_RATE AUDIO_CHANNELS \
